@@ -716,7 +716,11 @@ impl LSMTFile {
         }
         let vdo = self.rw_data_file.as_any()
             .is_some_and(|f| f.is::<crate::backend::vdo::VdoFile>());
-        let physical: Vec<_> = if vdo { zeros.iter().filter(|m| m.has_physical_range())
+        // Hybrid local files have a private, directly addressed upper. Never
+        // forward logical ranges to compressed files or a layered reader.
+        let local = cfg!(target_os = "macos") && self.rw_data_file.as_any()
+            .is_some_and(|f| f.is::<crate::backend::local::LocalFile>());
+        let physical: Vec<_> = if vdo || local { zeros.iter().filter(|m| m.has_physical_range())
             .map(|m| (m.moffset * ALIGNMENT, m.length() as u64 * ALIGNMENT)).collect() }
             else { Vec::new() };
         for mapping in zeros {
@@ -730,7 +734,7 @@ impl LSMTFile {
             .await?;
             idx.insert(mapping);
         }
-        if vdo && !physical.is_empty() {
+        if !physical.is_empty() && self.rw_index_file.is_some() {
             // Publish durable zero masks BEFORE removing physical contents.
             // Interrupted reclamation may leak space, but must not expose a
             // lower layer or revive a reference to punched data after recovery.
